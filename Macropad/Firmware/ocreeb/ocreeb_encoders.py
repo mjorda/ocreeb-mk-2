@@ -1,34 +1,59 @@
 # ocreeb_encoders.py
 from adafruit_seesaw import rotaryio, digitalio
-from kmk.modules.encoder import I2CEncoder
+from kmk.modules.encoder import BaseEncoder
 
-class OcreebEncoder(I2CEncoder):
+class OcreebEncoder(BaseEncoder):
     def __init__(self, seesaw, button_pin, encoder_idx=0, is_inverted=False):
-        super(I2CEncoder, self).__init__(is_inverted)
+        super(OcreebEncoder, self).__init__(is_inverted)
         self.seesaw = seesaw
         self.encoder = rotaryio.IncrementalEncoder(self.seesaw, encoder_idx)
         self.button_pin = button_pin
-        
-        if self.button_pin:
+
+        if self.button_pin is not None:
             self.seesaw.pin_mode(button_pin, self.seesaw.INPUT_PULLUP)
             self.switch = digitalio.DigitalIO(self.seesaw, button_pin)
-        
+
         self._state = self.encoder.position
-    
+
+    def update_state(self):
+        # Rotation events
+        new_state = self.encoder.position
+        if new_state != self._state:
+            if new_state > self._state:
+                self._direction = 1
+            else:
+                self._direction = -1
+            self._state = new_state
+            self.on_move_do(self.get_state()) # XXX this get_state will return old button state, is it ok?
+
+        # Velocity
+        # XXX Does the delay of i2c comms mess velocity computation?
+        self.velocity_event()
+
+        # Button events
+        if self.button_pin is not None:
+            self.button_event()
+
     def button_event(self):
-        if not self.button_pin:
-            return
-        super().button_event()
-    
+        sw_value = self.switch.value
+        if not sw_value and not self._button_held:
+            # Pressed
+            self._button_held = True
+            if self.on_button_do is not None:
+                self.on_button_do(self.get_state())
+
+        if sw_value and self._button_held:
+            # Released
+            self._button_held = False
+
     def get_state(self):
         return {
-            'direction': self.is_inverted and -self._direction or self._direction,
+            'direction': -self._direction if self.is_inverted else self._direction,
             'position': self._state,
-            'is_pressed': not self.switch.value if self.button_pin else None,
-            'is_held': self._button_held if self.button_pin else None, 
+            'is_pressed': self._button_held,
             'velocity': self._velocity,
         }
-    
+
 class OcreebEncoders:
     def __init__(self, seesaw, num_encoders, enc_buttons, keyboard, on_move_callback, on_button_callback):
         self.encoders = []
@@ -53,7 +78,7 @@ class OcreebEncoders:
         if self.buttons_mask:
             self.seesaw.pin_mode_bulk(self.buttons_mask, self.seesaw.INPUT_PULLUP)
             self.seesaw.set_GPIO_interrupts(self.buttons_mask, True)
-        
+
         for idx in range(num_encoders):
             self.seesaw.enable_encoder_interrupt(idx)
 
