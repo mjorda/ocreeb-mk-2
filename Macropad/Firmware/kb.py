@@ -40,7 +40,9 @@ class OcreebMK2(KMKKeyboard):
         self.set_rgb(ocreeb_rgb)
         self.set_oled(ocreeb_oled)
         self.set_interrupt(ocreeb_modules)
-         
+        # find connected modules
+        self._current_addresses = self.scan_i2c_addresses()
+
     def set_rgb(self, ocreeb_rgb):
         if ocreeb_rgb:
             from kmk.extensions.RGB import RGB
@@ -61,7 +63,7 @@ class OcreebMK2(KMKKeyboard):
             ]
             self.oled = OcreebDisplay(self.i2c, scenes, width=128, height=32, rotation=180)
             self.extensions.append(self.oled)
-    
+
     def set_interrupt(self, ocreeb_modules):
         if ocreeb_modules:
             self.interrupt = DigitalInOut(board.D7)
@@ -69,10 +71,9 @@ class OcreebMK2(KMKKeyboard):
 
     def detect_interrupt(self):
         if not self.interrupt.value:
-            self.draw_module_activity()
             return True
         return False
-    
+
     def draw_module_activity(self):
         if hasattr(self, 'oled'):
             self.oled.draw_temp_arrow()
@@ -82,21 +83,34 @@ class OcreebMK2(KMKKeyboard):
 
         if not self.has_modules:
             return
-                
+
         if self.detect_interrupt():
+            self.draw_module_activity()
             self.process_active_modules()
 
     def process_active_modules(self):
-        # Scan for active devices
-        current_addresses = self.scan_i2c_addresses()
 
-        # Process only modules that are both active and known
         for module in self.modules:
             if hasattr(module, 'i2c') and hasattr(module, 'addr'):
-                if module.addr in current_addresses and module.addr in self.known_devices:
+                if module.addr in self._current_addresses and module.addr in self.known_devices:
                     module.process_interrupt()
-                else:
-                    self.known_devices.append(module.addr)
+                #else:
+                #    # XXX For known modules, if the first condition fails (e.g. a module is disconnected), we'll be creating duplicated entries? is this right/intended?
+                #    self.known_devices.append(module.addr)
+
+        # if interrupt is still active, check for new devices
+        if self.detect_interrupt():
+            new_addresses = self.scan_i2c_addresses()
+
+            for module in self.modules:
+                if hasattr(module, 'i2c') and hasattr(module, 'addr'):
+                    if module.addr in new_addresses and module.addr not in self._current_addresses and module.addr in self.known_devices:
+                        module.process_interrupt(True)
+                    #else:
+                    #    self.known_devices.append(module.addr)
+
+            self._current_addresses = new_addresses
+
 
     def scan_i2c_addresses(self):
         # Scan the I2C bus for connected devices
