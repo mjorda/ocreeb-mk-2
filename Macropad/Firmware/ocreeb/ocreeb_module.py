@@ -5,13 +5,14 @@ import usb_midi
 import adafruit_midi
 
 from adafruit_seesaw import neopixel
-from adafruit_seesaw.seesaw import Seesaw
+#from adafruit_seesaw.seesaw import Seesaw
 from adafruit_simplemath import map_range
 from adafruit_midi.control_change import ControlChange
 
 from .ocreeb_encoders import OcreebEncoders
 from .ocreeb_buttons import OcreebButtons
 from .ocreeb_analog import OcreebAnalog
+from .seesaw_cache import SeesawCached
 
 class ocreebModule(Module):
     def __init__(self, i2c, addr=0x49, buttons=(), num_encoders=0, enc_buttons=(), analog=(), rgb_pin=None, rgb_count=0, rgb_fill=None):
@@ -36,19 +37,21 @@ class ocreebModule(Module):
         self.rgb_count = rgb_count
         self.rgb_fill = rgb_fill
 
+        self._cached_modules = ('gpio', 'encoder')
+
         try:
-            self.seesaw = Seesaw(self.i2c, self.addr)
+            self.seesaw = SeesawCached(self.i2c, self.addr, cached_modules=self._cached_modules)
         except Exception as e:
             self.seesaw = None
             print(f"Seesaw initialization error: {e}")
-        
+
     def set_rgb(self):
         if self.rgb_pin is not None:
             self.rgb = neopixel.NeoPixel(self.seesaw, self.rgb_pin, self.rgb_count, auto_write = True)
             self.rgb.brightness = 0.5
             self.rgb.fill(self.rgb_fill)
             self.rgb.show()
-            
+
     def module_power_up(self):
         # Set interrupt and inputs for the seesaw device
         if self.encoders_handler:
@@ -59,13 +62,13 @@ class ocreebModule(Module):
 
         if self.analog_handler:
             self.analog_handler.set_analog()
-        
+
         self.set_rgb()
-        
+
         # Set first boot flag using the SERCOM register
         self.seesaw.uart_set_baud(11250)
         print(f"Module {hex(self.addr)} just powered up.")
-    
+
     def read_boot_flag(self):
         buf = bytearray(4)
         self.seesaw.read(0x02, 0x04, buf)
@@ -73,7 +76,7 @@ class ocreebModule(Module):
         if ret == 9600:
             return True
         return False
-    
+
     def on_encoder_turn_do(self, keyboard, encoder_id, state):
         layer_id = keyboard.active_layers[0]
         # if Left, key index 0 else key index 1
@@ -83,46 +86,46 @@ class ocreebModule(Module):
             key_index = 1
         key = self.enc_map[layer_id][encoder_id][key_index]
         keyboard.tap_key(key)
-    
+
     def on_encoder_button_do(self, keyboard, encoder_id, state):
         if state['is_pressed'] is True:
             layer_id = keyboard.active_layers[0]
             key = self.enc_map[layer_id][encoder_id][2]
             keyboard.tap_key(key)
-    
+
     def on_button_press_do(self, keyboard, idx):
         layer_id = keyboard.active_layers[0]
         key = self.key_map[layer_id][idx]
         keyboard.tap_key(key)
-    
+
     def on_analog_change_do(self, keyboard, idx, value):
         cc_val = int(map_range(value, 0, 1023, 0, 127))
         self.midi.send(ControlChange(self.analog_map[idx], cc_val))
         keyboard.draw_module_activity()
 
     def during_bootup(self, keyboard):
-        
+
         if self.addr not in keyboard.known_devices:
             keyboard.known_devices.append(self.addr)
-        
+
         if self.seesaw:
             try:
 
                 # Initialize encoders handler
                 if self.enc_map and self.num_encoders > 0:
                     self.encoders_handler = OcreebEncoders(
-                        seesaw=self.seesaw, 
-                        num_encoders=self.num_encoders, 
-                        enc_buttons=self.enc_buttons, 
-                        keyboard=keyboard, 
-                        on_move_callback=self.on_encoder_turn_do, 
+                        seesaw=self.seesaw,
+                        num_encoders=self.num_encoders,
+                        enc_buttons=self.enc_buttons,
+                        keyboard=keyboard,
+                        on_move_callback=self.on_encoder_turn_do,
                         on_button_callback=self.on_encoder_button_do
                     )
 
                 # Initialize buttons handler
                 if self.key_map and self.buttons:
                     self.buttons_handler = OcreebButtons(
-                        seesaw=self.seesaw, 
+                        seesaw=self.seesaw,
                         buttons=self.buttons,
                         on_button_callback=lambda x: self.on_button_press_do(keyboard, x)
                     )
@@ -130,7 +133,7 @@ class ocreebModule(Module):
                 # Initialize analog handler
                 if self.analog_map and self.analog:
                     self.analog_handler = OcreebAnalog(
-                        seesaw=self.seesaw, 
+                        seesaw=self.seesaw,
                         analog_pins=self.analog,
                         on_analog_change_callback=lambda x, y: self.on_analog_change_do(keyboard, x, y)
                     )
@@ -142,19 +145,21 @@ class ocreebModule(Module):
 
                 # Make sure the handlers init flag is set back to False if this is called later
                 self.handlers_reinit = False
-        
+
             except Exception as e:
                 print(f"Handlers initialization error: {e}")
 
     def process_interrupt(self):
         if self.seesaw:
             try:
-                    
+
+                self.seesaw.enable_cache()
+
                 # Check if this is a first boot interrupt by reading the SERCOM baudrate register
                 if self.read_boot_flag():
                     self.module_power_up()
                     return
-                
+
                 # Check and update the different handlers
                 # Update the state of the encoders
                 if self.encoders_handler:
@@ -170,17 +175,18 @@ class ocreebModule(Module):
             except OSError as e:
                 if e.errno == 19:
                     print(f"Module on {hex(self.addr)} not found.")
-                
+            finally:
+                self.seesaw.disable_cache()
         else:
             print(f"No Seesaw instance on {hex(self.addr)}")
             try:
                 # Reinitiate the Seesaw instance if the module atached after the controller power up
-                self.seesaw = Seesaw(self.i2c, self.addr)
+                self.seesaw = SeesawCached(self.i2c, self.addr, cached_modules=self._cached_modules)
                 self.handlers_reinit = True
-                
+
             except Exception as e:
                 print(f"Seesaw initialization error: {e}")
-        
+
     def before_matrix_scan(self, keyboard):
         # Check if we need to reinit the handlers
         if self.handlers_reinit:
@@ -194,7 +200,7 @@ class ocreebModule(Module):
 
     def on_runtime_disable(self, keyboard):
         return
-    
+
     def before_hid_send(self, keyboard):
         return
 
